@@ -50,19 +50,10 @@ var (
 		input:  "select - -1 from t",
 		output: "select 1 from t",
 	}, {
-		input:  "select 1 from t // aa\n",
-		output: "select 1 from t",
-	}, {
 		input:  "select 1 from t -- aa\n",
 		output: "select 1 from t",
 	}, {
-		input:  "select 1 from t # aa\n",
-		output: "select 1 from t",
-	}, {
 		input:  "select 1 --aa\nfrom t",
-		output: "select 1 from t",
-	}, {
-		input:  "select 1 #aa\nfrom t",
 		output: "select 1 from t",
 	}, {
 		input: "select /* simplest */ 1 from t",
@@ -482,17 +473,7 @@ var (
 	}, {
 		input: "select /* string in case statement */ if(max(case a when 'foo' then 1 else 0 end) = 1, 'foo', 'bar') as foobar from t",
 	}, {
-		input:  "select /*!40101 * from*/ t",
-		output: "select * from t",
-	}, {
-		input:  "select /*! * from*/ t",
-		output: "select * from t",
-	}, {
-		input:  "select /*!* from*/ t",
-		output: "select * from t",
-	}, {
-		input:  "select /*!401011 from*/ t",
-		output: "select 1 from t",
+		input: "select /*!40101 2, */ 1 from t",
 	}, {
 		input: "select /* dual */ 1 from dual",
 	}, {
@@ -818,8 +799,7 @@ func TestDDLTailSemicolons(t *testing.T) {
 		for _, expression := range []string{
 			"'a;b'", `"a;b"`, "`a;b`", "[a;b]",
 			"'a'';b'", `"a"";b"`, "`a``;b`",
-			"a -- a;b\n", "a # a;b\n", "a // a;b\n",
-			"a /* a;b */", "a /*! 列;a */", "'a/*;*/--#;b'", "'a;select 2 --'",
+			"a -- a;b\n", "a /* a;b */", "'a/*;*/--#;b'", "'a;select 2 --'",
 		} {
 			first := prefix + expression + ")"
 			if strings.HasPrefix(prefix, "create table") {
@@ -829,6 +809,15 @@ func TestDDLTailSemicolons(t *testing.T) {
 				testDDLTail(t, first+"; select 1", []string{first, "select 1"}, false)
 			})
 		}
+	}
+}
+
+func TestDDLTailNotComments(t *testing.T) {
+	for _, tail := range []string{"# a", "// a"} {
+		first := "create index i on t(a) " + tail
+		t.Run(tail, func(t *testing.T) {
+			testDDLTail(t, first+"; select 1", []string{first, "select 1"}, false)
+		})
 	}
 }
 
@@ -850,7 +839,6 @@ func TestDDLTailLeniency(t *testing.T) {
 	for _, input := range []string{
 		"create index i on t(列1a)",
 		"create index i on t(a$b)",
-		"create index i on t(a) /*! 列 */",
 		"CREATE TABLE t (列 TEXT)",
 		"CREATE TABLE t ([a] INTEGER)",
 		"CREATE TABLE t(a INT",
@@ -862,7 +850,7 @@ func TestDDLTailLeniency(t *testing.T) {
 }
 
 func TestDDLTailUnterminated(t *testing.T) {
-	for _, tail := range []string{"'a;b", `"a;b`, "`a;b", "[a;b", "/* a;b", "-- a;b", "# a;b", "// a;b"} {
+	for _, tail := range []string{"'a;b", `"a;b`, "`a;b", "[a;b", "/* a;b", "-- a;b"} {
 		input := "create index i on t(a) " + tail
 		t.Run(tail, func(t *testing.T) {
 			testDDLTail(t, input, []string{input}, false)
@@ -875,11 +863,10 @@ func TestDDLRecoveryOpeners(t *testing.T) {
 		"CREATE TABLE t ([a;b] INTEGER)",
 		"CREATE TABLE t ([a'b] INTEGER)",
 		"CREATE TABLE t ([a--b] INTEGER)",
-		// These errors are already past a closing delimiter, or inside a
-		// fully consumed executable comment, and must not reopen it.
+		// These errors are already past a closing delimiter and must not
+		// reopen it.
 		"CREATE TABLE t '['",
 		"CREATE TABLE t (`` INT)",
-		"CREATE TABLE t (/*! [ */ a INT)",
 	} {
 		t.Run(first, func(t *testing.T) {
 			testDDLTail(t, first+"; select 1", []string{first, "select 1"}, false)
@@ -1092,23 +1079,6 @@ func TestKeywords(t *testing.T) {
 		out := String(tree)
 		if out != tcase.output {
 			t.Errorf("out: %s, want %s", out, tcase.output)
-		}
-	}
-}
-
-func TestEmptySpecialComments(t *testing.T) {
-	for _, input := range []string{"select /*!*/ 1", "select /*!1234*/ 1"} {
-		queries, statements, err := ParseMultiple(NewStringTokenizer(input))
-		if err != nil {
-			t.Errorf("ParseMultiple(%q): %v", input, err)
-			continue
-		}
-		if len(queries) != 1 || queries[0] != input || len(statements) != 1 {
-			t.Errorf("ParseMultiple(%q): unexpected result %v, %v", input, queries, statements)
-			continue
-		}
-		if got := String(statements[0]); got != "select 1" {
-			t.Errorf("ParseMultiple(%q) = %q, want select 1", input, got)
 		}
 	}
 }
@@ -1531,6 +1501,16 @@ var (
 	}, {
 		input:  "select * from t where id = ((select a from t1 union select b from t2) order by a limit 1)",
 		output: "syntax error at position 76 near 'order'",
+	}, {
+		// SQLite has only -- and /* */ comments.
+		input:  "select 1 # aa",
+		output: "syntax error at position 11 near '#'",
+	}, {
+		input:  "select 1 // aa",
+		output: "syntax error at position 12",
+	}, {
+		input:  "/*!select*/ 1 from t",
+		output: "syntax error at position 14 near '1'",
 	}, {
 		input:        "select 'aa",
 		output:       "syntax error at position 11 near 'aa'",
