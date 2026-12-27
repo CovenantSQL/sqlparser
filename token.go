@@ -49,7 +49,6 @@ type Tokenizer struct {
 	partialDDL             *DDL
 	nesting                int
 	multi                  bool
-	specialComment         *Tokenizer
 
 	buf     []byte
 	bufPos  int
@@ -371,19 +370,6 @@ func (tkn *Tokenizer) Error(err string) {
 // the token type and an optional value.
 func (tkn *Tokenizer) Scan() (int, []byte) {
 	tkn.errorDelimiter = 0
-scanAgain:
-	if tkn.specialComment != nil {
-		// Enter specialComment scan mode.
-		// for scanning such kind of comment: /*! MySQL-specific code */
-		specialComment := tkn.specialComment
-		tok, val := specialComment.Scan()
-		if tok != 0 {
-			// return the specialComment scan result as the result
-			return tok, val
-		}
-		// leave specialComment scan mode after all stream consumed.
-		tkn.specialComment = nil
-	}
 	if tkn.lastChar == 0 {
 		tkn.next()
 	}
@@ -448,30 +434,17 @@ scanAgain:
 			return int(ch), nil
 		case '/':
 			switch tkn.lastChar {
-			case '/':
-				tkn.next()
-				return tkn.scanCommentType1("//")
 			case '*':
 				tkn.next()
-				switch tkn.lastChar {
-				case '!':
-					if typ, val := tkn.scanMySQLSpecificComment(); typ != 0 {
-						return typ, val
-					}
-					goto scanAgain
-				default:
-					return tkn.scanCommentType2()
-				}
+				return tkn.scanCommentType2()
 			default:
 				return int(ch), nil
 			}
-		case '#':
-			return tkn.scanCommentType1("#")
 		case '-':
 			switch tkn.lastChar {
 			case '-':
 				tkn.next()
-				return tkn.scanCommentType1("--")
+				return tkn.scanCommentType1()
 			}
 			return int(ch), nil
 		case '<':
@@ -531,21 +504,15 @@ func (tkn *Tokenizer) skipStatement() {
 			tkn.scanLiteralIdentifier()
 		case '[':
 			tkn.skipToDelimiter(']')
-		case '#':
-			tkn.scanCommentType1("#")
 		case '-':
 			if tkn.lastChar == '-' {
 				tkn.next()
-				tkn.scanCommentType1("--")
+				tkn.scanCommentType1()
 			}
 		case '/':
-			switch tkn.lastChar {
-			case '*':
+			if tkn.lastChar == '*' {
 				tkn.next()
 				tkn.scanCommentType2()
-			case '/':
-				tkn.next()
-				tkn.scanCommentType1("//")
 			}
 		}
 	}
@@ -765,9 +732,9 @@ func (tkn *Tokenizer) scanString(delim uint16, typ int) (int, []byte) {
 	return typ, buffer.Bytes()
 }
 
-func (tkn *Tokenizer) scanCommentType1(prefix string) (int, []byte) {
+func (tkn *Tokenizer) scanCommentType1() (int, []byte) {
 	buffer := &bytes2.Buffer{}
-	buffer.WriteString(prefix)
+	buffer.WriteString("--")
 	for tkn.lastChar != eofChar {
 		if tkn.lastChar == '\n' {
 			tkn.consumeNext(buffer)
@@ -796,29 +763,6 @@ func (tkn *Tokenizer) scanCommentType2() (int, []byte) {
 		tkn.consumeNext(buffer)
 	}
 	return COMMENT, buffer.Bytes()
-}
-
-func (tkn *Tokenizer) scanMySQLSpecificComment() (int, []byte) {
-	buffer := &bytes2.Buffer{}
-	buffer.WriteString("/*!")
-	tkn.next()
-	for {
-		if tkn.lastChar == '*' {
-			tkn.consumeNext(buffer)
-			if tkn.lastChar == '/' {
-				tkn.consumeNext(buffer)
-				break
-			}
-			continue
-		}
-		if tkn.lastChar == eofChar {
-			return LEX_ERROR, buffer.Bytes()
-		}
-		tkn.consumeNext(buffer)
-	}
-	_, sql := ExtractMysqlComment(buffer.String())
-	tkn.specialComment = NewStringTokenizer(sql)
-	return 0, nil
 }
 
 func (tkn *Tokenizer) consumeNext(buffer *bytes2.Buffer) {
@@ -856,7 +800,6 @@ func (tkn *Tokenizer) next() {
 func (tkn *Tokenizer) reset() {
 	tkn.ParseTree = nil
 	tkn.partialDDL = nil
-	tkn.specialComment = nil
 	tkn.posVarIndex = 0
 	tkn.nesting = 0
 	tkn.ForceEOF = false
